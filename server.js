@@ -169,19 +169,31 @@ async function geminiFetch(url, options) {
 }
 
 function geminiHeaders() {
-  return { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY };
+  return { "Content-Type": "application/json" };
 }
 
-const TEXT_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+// New-style AI Studio keys (starting "AQ.") can return an empty 404 on
+// generateContent when the key is sent via the x-goog-api-key header, so the
+// key always travels as the ?key= query parameter instead — never as a header.
+function withKey(url) {
+  return (
+    url +
+    (url.indexOf("?") > -1 ? "&" : "?") +
+    "key=" +
+    encodeURIComponent(GEMINI_API_KEY)
+  );
+}
 
-// Text generation with the same model fallback the website uses:
-// gemini-2.5-flash first, gemini-2.0-flash on a model 404.
+const TEXT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
+
+// Text generation with the same model fallback the website uses: try the
+// current models in order, falling through on a model 404 / "not found".
 async function geminiText(parts) {
   let lastErr = null;
   for (let i = 0; i < TEXT_MODELS.length; i++) {
     try {
       const data = await geminiFetch(
-        API_BASE + "/models/" + TEXT_MODELS[i] + ":generateContent",
+        withKey(API_BASE + "/models/" + TEXT_MODELS[i] + ":generateContent"),
         {
           method: "POST",
           headers: geminiHeaders(),
@@ -254,13 +266,14 @@ function parsePromptNegative(text) {
 // ---------- image generation ----------
 
 const GEN_RATIOS = ["1:1", "9:16", "16:9", "4:5", "3:4"];
+const IMAGE_MODELS = ["gemini-3.1-flash-lite-image", "gemini-2.5-flash-image"];
 
 async function geminiImage(prompt, aspectRatio) {
-  async function attempt(includeImageConfig) {
+  async function attempt(model, includeImageConfig) {
     const genCfg = { responseModalities: ["TEXT", "IMAGE"] };
     if (includeImageConfig) genCfg.imageConfig = { aspectRatio: aspectRatio };
     const data = await geminiFetch(
-      API_BASE + "/models/gemini-2.5-flash-image:generateContent",
+      withKey(API_BASE + "/models/" + model + ":generateContent"),
       {
         method: "POST",
         headers: geminiHeaders(),
@@ -310,13 +323,38 @@ async function geminiImage(prompt, aspectRatio) {
     );
   }
 
-  try {
-    return await attempt(true);
-  } catch (err) {
-    // Some keys/models reject the imageConfig block — retry once without it.
-    if (isConfigError(err)) return attempt(false);
-    throw err;
+  function isModelIssue(err) {
+    return (
+      !!err &&
+      err.isGemini &&
+      (err.status === 404 ||
+        /not found/i.test(err.raw || "") ||
+        /not supported/i.test(err.raw || ""))
+    );
   }
+
+  // Try each image model in order; per model, a config error earns one retry
+  // without imageConfig, and a model 404 / "not found" falls through to the
+  // next model.
+  let lastErr = null;
+  for (let i = 0; i < IMAGE_MODELS.length; i++) {
+    try {
+      return await attempt(IMAGE_MODELS[i], true);
+    } catch (err) {
+      if (isConfigError(err)) {
+        try {
+          return await attempt(IMAGE_MODELS[i], false);
+        } catch (err2) {
+          lastErr = err2;
+          if (!isModelIssue(err2)) throw err2;
+        }
+      } else {
+        lastErr = err;
+        if (!isModelIssue(err)) throw err;
+      }
+    }
+  }
+  throw lastErr;
 }
 
 // ---------- video (Veo long-running operations) ----------
@@ -356,7 +394,7 @@ async function veoStart(prompt, aspectRatio) {
   for (let i = 0; i < VEO_MODELS.length; i++) {
     try {
       const data = await geminiFetch(
-        API_BASE + "/models/" + VEO_MODELS[i] + ":predictLongRunning",
+        withKey(API_BASE + "/models/" + VEO_MODELS[i] + ":predictLongRunning"),
         {
           method: "POST",
           headers: geminiHeaders(),
@@ -492,9 +530,7 @@ async function handleVideoStatus(req, res, url) {
     return sendJson(req, res, 200, { done: true });
   }
   // Poll Google exactly once for this call.
-  const data = await geminiFetch(API_BASE + "/" + name, {
-    headers: { "x-goog-api-key": GEMINI_API_KEY },
-  });
+  const data = await geminiFetch(withKey(API_BASE + "/" + name), {});
   if (data.error) {
     op.done = true;
     op.error = (data.error && data.error.message) || "Veo reported an unknown error.";
@@ -522,9 +558,7 @@ async function handleVideoFile(req, res, url) {
   if (!op.videoUri) return sendError(req, res, 409, "Video is not ready yet.");
   let upstream;
   try {
-    upstream = await fetch(op.videoUri, {
-      headers: { "x-goog-api-key": GEMINI_API_KEY },
-    });
+    upstream = await fetch(withKey(op.videoUri));
   } catch (e) {
     return sendError(req, res, 502, "Could not reach Google to fetch the finished video.");
   }
