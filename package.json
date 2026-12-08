@@ -1,0 +1,1 @@
+{"description":"Proxy server for the Master Prompt Generator — holds the owner's Gemini API key server-side so visitors can use the AI features without their own key.","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"mpg-proxy","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
