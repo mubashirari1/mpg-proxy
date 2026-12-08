@@ -187,7 +187,8 @@ function withKey(url) {
 const TEXT_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"];
 
 // Text generation with the same model fallback the website uses: try the
-// current models in order, falling through on a model 404 / "not found".
+// current models in order, falling through on a model 404 / "not found" or
+// a transient 500/503 (e.g. 3.8-flash under high demand).
 async function geminiText(parts) {
   let lastErr = null;
   for (let i = 0; i < TEXT_MODELS.length; i++) {
@@ -219,6 +220,8 @@ async function geminiText(parts) {
       const modelIssue =
         err.isGemini &&
         (err.status === 404 ||
+          err.status === 503 ||
+          err.status === 500 ||
           /not found/i.test(err.raw) ||
           /not supported/i.test(err.raw));
       if (!modelIssue) throw err;
@@ -328,14 +331,17 @@ async function geminiImage(prompt, aspectRatio) {
       !!err &&
       err.isGemini &&
       (err.status === 404 ||
+        err.status === 429 ||
+        err.status === 503 ||
+        err.status === 500 ||
         /not found/i.test(err.raw || "") ||
         /not supported/i.test(err.raw || ""))
     );
   }
 
   // Try each image model in order; per model, a config error earns one retry
-  // without imageConfig, and a model 404 / "not found" falls through to the
-  // next model.
+  // without imageConfig, and a model 404 / "not found", a per-model quota 429
+  // or a transient 500/503 falls through to the next model.
   let lastErr = null;
   for (let i = 0; i < IMAGE_MODELS.length; i++) {
     try {
